@@ -1,0 +1,715 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>框选组件</title>
+<style>
+  :root {
+    --q-line: #1a73e8;
+    --q-mask: rgba(26,115,232,0.12);
+    --a-line: #e8710a;
+    --a-mask: rgba(232,113,10,0.14);
+    --active: #d93025;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    font-size: 13px;
+    color: #202124;
+    background: transparent;
+  }
+  #root { padding: 0 2px 4px 2px; }
+  #bar {
+    display: flex; align-items: center; gap: 8px;
+    padding: 6px 8px; margin-bottom: 6px;
+    background: #f1f3f4; border-radius: 6px;
+    flex-wrap: wrap;
+  }
+  #bar button {
+    border: 1px solid #dadce0; background: #fff; color: #202124;
+    padding: 4px 10px; border-radius: 4px; cursor: pointer; font-size: 12px;
+  }
+  #bar button:hover { background: #e8f0fe; border-color: #1a73e8; }
+  #bar button:disabled { opacity: .45; cursor: not-allowed; }
+  #bar button.on { color: #fff; border-color: transparent; }
+  #bar button.mode-q.on { background: var(--q-line); }
+  #bar button.mode-a.on { background: var(--a-line); }
+  #bar .sep { width: 1px; height: 18px; background: #dadce0; }
+  #bar .hint { color: #5f6368; font-size: 12px; margin-left: auto; }
+  #stage {
+    position: relative; display: block; width: 100%;
+    background: #fff; border: 1px solid #dadce0; border-radius: 4px;
+    overflow: hidden; touch-action: none; user-select: none;
+  }
+  #stage img { display: block; width: 100%; height: auto; pointer-events: none; }
+  .rect {
+    position: absolute; border: 2px solid var(--q-line);
+    background: var(--q-mask); cursor: move;
+  }
+  .rect.t-a { border-color: var(--a-line); background: var(--a-mask); }
+  .rect.active { border-color: var(--active); background: rgba(217,48,37,0.14); }
+  /* §6.2 / §15 阶段 2：另一侧同号框高亮，颜色只表示状态不表示题号 */
+  .rect.linked {
+    box-shadow: 0 0 0 3px rgba(26,115,232,.45);
+    border-color: #1a73e8; z-index: 2;
+  }
+  .rect.linked .tag { background: #1a73e8; }
+  #bar.readonly #btn-undo, #bar.readonly #btn-del, #bar.readonly #btn-clear,
+  #bar.readonly #btn-mode-q, #bar.readonly #btn-mode-a { display: none; }
+  #stage.readonly .rect { cursor: pointer; }
+  .rect .tag {
+    position: absolute; top: -20px; left: -2px;
+    background: var(--q-line); color: #fff; font-size: 11px;
+    padding: 1px 5px; border-radius: 3px; white-space: nowrap;
+  }
+  .rect.t-a .tag { background: var(--a-line); }
+  .rect.active .tag { background: var(--active); }
+  .handle {
+    position: absolute; width: 9px; height: 9px; background: #fff;
+    border: 1.5px solid var(--q-line); border-radius: 2px; z-index: 3;
+  }
+  .rect.t-a .handle { border-color: var(--a-line); }
+  .rect.active .handle { border-color: var(--active); }
+  .h-nw { left: -5px; top: -5px; cursor: nwse-resize; }
+  .h-n  { left: 50%; top: -5px; margin-left: -4.5px; cursor: ns-resize; }
+  .h-ne { right: -5px; top: -5px; cursor: nesw-resize; }
+  .h-e  { right: -5px; top: 50%; margin-top: -4.5px; cursor: ew-resize; }
+  .h-se { right: -5px; bottom: -5px; cursor: nwse-resize; }
+  .h-s  { left: 50%; bottom: -5px; margin-left: -4.5px; cursor: ns-resize; }
+  .h-sw { left: -5px; bottom: -5px; cursor: nesw-resize; }
+  .h-w  { left: -5px; top: 50%; margin-top: -4.5px; cursor: ew-resize; }
+  #empty {
+    padding: 28px 12px; text-align: center; color: #80868b;
+    border: 1px dashed #dadce0; border-radius: 4px; background: #fafafa;
+  }
+</style>
+</head>
+<body>
+<div id="root">
+  <div id="bar">
+    <button id="btn-mode-q" class="mode-q on">框题目</button>
+    <button id="btn-mode-a" class="mode-a">框答案</button>
+    <span class="sep"></span>
+    <button id="btn-undo" disabled>撤销</button>
+    <button id="btn-del" disabled>删除选中</button>
+    <button id="btn-clear" disabled>清空全部</button>
+    <span class="hint" id="hint">拖动鼠标框选题目区域</span>
+  </div>
+  <div id="stage"></div>
+  <div id="empty">尚未加载页面图片</div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  // 页面切换 / 当前资料切换会卸载自定义组件 iframe。不要让旧 iframe 的
+  // 图片 onload 或拖框事件再向父页面发送高度 / 组件值，避免 React 更新已卸载节点。
+  var disposed = false;
+  var emitTimer = null;
+  var EMIT_DEBOUNCE_MS = 380;
+  window.addEventListener("pagehide", function () {
+    flushEmit();
+    disposed = true;
+  }, { once: true });
+
+  // rects 与 types 是平行数组：types[i] 为 "q"（题目）或 "a"（答案）。
+  // 这样老调用方只读 rects 也不会坏，新调用方按 types 分流。
+  var state = {
+    image: "",
+    widthPt: 595,
+    heightPt: 842,
+    rects: [],
+    types: [],
+    // V1.1 阶段 2/3：每个框的归属（候选计划下标）、标签、只读与跨栏高亮
+    owners: [],
+    labels: [],
+    readonly: false,
+    highlightOwner: null,
+    selectedOwner: null,
+    scrollToken: "",
+    scrollOwner: null,
+    mode: "q",
+    active: -1,
+    history: [],
+    seq: 0,
+    ready: false,
+    minSize: 4
+  };
+
+  var stage = document.getElementById("stage");
+  var emptyBox = document.getElementById("empty");
+  var btnUndo = document.getElementById("btn-undo");
+  var btnDel = document.getElementById("btn-del");
+  var btnClear = document.getElementById("btn-clear");
+  var btnModeQ = document.getElementById("btn-mode-q");
+  var btnModeA = document.getElementById("btn-mode-a");
+  var hint = document.getElementById("hint");
+
+  // ---------------------------------------------------------------- 通信
+  function post(type, payload) {
+    if (disposed) return;
+    var msg = Object.assign({ isStreamlitMessage: true, type: type }, payload || {});
+    window.parent.postMessage(msg, "*");
+  }
+
+  function sendHeight() {
+    var h = document.getElementById("root").getBoundingClientRect().height;
+    post("streamlit:setFrameHeight", { height: Math.ceil(h) + 8 });
+  }
+
+  function snapshot() {
+    return {
+      rects: state.rects.map(function (r) { return r.slice(); }),
+      types: state.types.slice(),
+      owners: state.owners.slice(),
+      labels: state.labels.slice()
+    };
+  }
+
+  function emit() {
+    if (emitTimer !== null) {
+      clearTimeout(emitTimer);
+      emitTimer = null;
+    }
+    state.seq += 1;
+    post("streamlit:setComponentValue", {
+      value: {
+        rects: state.rects.map(function (r) { return r.slice(); }),
+        types: state.types.slice(),
+        owners: state.owners.slice(),
+        labels: state.labels.slice(),
+        seq: state.seq,
+        selected_owner: state.selectedOwner
+      },
+      dataType: "json"
+    });
+    syncButtons();
+  }
+
+  // 连续微调同一个页面的多个边界时，短暂合并回传以减少老机器整页 Streamlit 重跑；
+  // 一旦鼠标移出当前画布（准备去点外部「确认并保存本批 / 保存草稿」按钮）或窗口失焦，
+  // 立即同步 flushEmit()，确保外部按钮永远读到最新坐标。
+  function scheduleEmit() {
+    syncButtons();
+    if (emitTimer !== null) clearTimeout(emitTimer);
+    emitTimer = setTimeout(function () {
+      emitTimer = null;
+      emit();
+    }, EMIT_DEBOUNCE_MS);
+  }
+
+  function flushEmit() {
+    if (emitTimer !== null) {
+      clearTimeout(emitTimer);
+      emitTimer = null;
+      emit();
+    }
+  }
+
+  document.addEventListener("mouseleave", flushEmit);
+  window.addEventListener("blur", flushEmit);
+
+  // 只读档或未发生位移的单击点框只回传「选中了谁」用于跨栏定位，绝不递增 seq：
+  // 调用方靠 seq 变化判断要不要写回坐标，纯点击选中不该触发写回。
+  function emitSelection() {
+    post("streamlit:setComponentValue", {
+      value: {
+        rects: state.rects.map(function (r) { return r.slice(); }),
+        types: state.types.slice(),
+        owners: state.owners.slice(),
+        labels: state.labels.slice(),
+        seq: state.seq,
+        selected_owner: state.selectedOwner
+      },
+      dataType: "json"
+    });
+  }
+
+  function scrollParentContainerToTarget(targetEl) {
+    try {
+      var frame = window.frameElement;
+      if (frame && frame.parentElement && window.parent && window.parent.document) {
+        var scroller = frame.parentElement;
+        while (scroller && scroller !== window.parent.document.body) {
+          var style = window.parent.getComputedStyle(scroller);
+          if ((style.overflowY === "auto" || style.overflowY === "scroll") &&
+              scroller.scrollHeight > scroller.clientHeight + 4) {
+            var scrollerBox = scroller.getBoundingClientRect();
+            var frameBox = frame.getBoundingClientRect();
+            var innerOffset = targetEl
+              ? (targetEl.getBoundingClientRect().top - document.body.getBoundingClientRect().top)
+              : 0;
+            var nextTop = scroller.scrollTop + (frameBox.top - scrollerBox.top) + innerOffset - 36;
+            scroller.scrollTo({ top: Math.max(0, nextTop), behavior: "smooth" });
+            return;
+          }
+          scroller = scroller.parentElement;
+        }
+      }
+    } catch (err) {
+      // 跨域或沙箱受限时降级为标准 DOM 滚动
+    }
+    try {
+      (targetEl || stage).scrollIntoView({ block: "center", behavior: "smooth" });
+    } catch (err2) {}
+  }
+
+  function runPendingScroll() {
+    if (!state.pendingScroll) return;
+    state.pendingScroll = false;
+    var targetEl = null;
+    if (state.scrollOwner !== null && state.scrollOwner !== undefined) {
+      for (var i = 0; i < state.owners.length; i++) {
+        if (state.owners[i] === state.scrollOwner) {
+          targetEl = stage.querySelector('.rect[data-index="' + i + '"]');
+          break;
+        }
+      }
+    }
+    scrollParentContainerToTarget(targetEl);
+  }
+
+  // ---------------------------------------------------------------- 渲染
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+  function normalize(r) {
+    var x0 = Math.min(r[0], r[2]), x1 = Math.max(r[0], r[2]);
+    var y0 = Math.min(r[1], r[3]), y1 = Math.max(r[1], r[3]);
+    return [
+      clamp(x0, 0, state.widthPt),
+      clamp(y0, 0, state.heightPt),
+      clamp(x1, 0, state.widthPt),
+      clamp(y1, 0, state.heightPt)
+    ];
+  }
+
+  function typeOf(i) { return state.types[i] === "a" ? "a" : "q"; }
+
+  function ordinalOf(i) {
+    var kind = typeOf(i);
+    var n = 0;
+    for (var k = 0; k <= i; k++) {
+      if (typeOf(k) === kind) n += 1;
+    }
+    return n;
+  }
+
+  function renderRects() {
+    stage.querySelectorAll(".rect").forEach(function (el) { el.remove(); });
+    state.rects.forEach(function (r, i) {
+      var kind = typeOf(i);
+      // 另一侧同号框高亮（owner 是候选计划下标，与显示题号无关）
+      var linked = state.highlightOwner !== null &&
+        state.owners[i] === state.highlightOwner;
+      var el = document.createElement("div");
+      el.className = "rect" + (kind === "a" ? " t-a" : "") +
+        (i === state.active ? " active" : "") + (linked ? " linked" : "");
+      el.style.left = (r[0] / state.widthPt * 100) + "%";
+      el.style.top = (r[1] / state.heightPt * 100) + "%";
+      el.style.width = ((r[2] - r[0]) / state.widthPt * 100) + "%";
+      el.style.height = ((r[3] - r[1]) / state.heightPt * 100) + "%";
+      el.dataset.index = String(i);
+
+      var tag = document.createElement("span");
+      tag.className = "tag";
+      // 一页多框：标签由调用方给「题目 N / 答案 N」，不再自己数「框选 N」
+      tag.textContent = state.labels[i] ||
+        ((kind === "a" ? "答案 " : "题目 ") + ordinalOf(i));
+      el.appendChild(tag);
+
+      if (i === state.active && !state.readonly) {
+        ["nw", "n", "ne", "e", "se", "s", "sw", "w"].forEach(function (pos) {
+          var hd = document.createElement("div");
+          hd.className = "handle h-" + pos;
+          hd.dataset.handle = pos;
+          hd.dataset.index = String(i);
+          el.appendChild(hd);
+        });
+      }
+      stage.appendChild(el);
+    });
+    document.getElementById("bar").className = state.readonly ? "readonly" : "";
+    stage.className = state.readonly ? "readonly" : "";
+    syncButtons();
+  }
+
+  function syncButtons() {
+    var n = state.rects.length;
+    var qn = 0, an = 0;
+    state.types.forEach(function (t) { if (t === "a") an += 1; else qn += 1; });
+    btnUndo.disabled = state.readonly || state.history.length === 0;
+    btnDel.disabled = state.readonly || state.active < 0;
+    btnClear.disabled = state.readonly || n === 0;
+    btnModeQ.disabled = state.readonly;
+    btnModeA.disabled = state.readonly;
+    btnModeQ.className = "mode-q" + (state.mode === "q" ? " on" : "");
+    btnModeA.className = "mode-a" + (state.mode === "a" ? " on" : "");
+    if (state.readonly) {
+      hint.textContent = "只读档：点框可定位对侧同号框，拖动与缩放已停用";
+    } else if (n === 0) {
+      hint.textContent = state.mode === "a"
+        ? "拖动鼠标框选答案区域"
+        : "拖动鼠标框选题目区域";
+    } else {
+      hint.textContent = "题目 " + qn + " 个，答案 " + an + " 个；拖动可移动，拖角可缩放";
+    }
+  }
+
+  function buildStage() {
+    stage.innerHTML = "";
+    if (!state.image) {
+      stage.style.display = "none";
+      emptyBox.style.display = "block";
+      sendHeight();
+      return;
+    }
+    emptyBox.style.display = "none";
+    stage.style.display = "block";
+    var img = document.createElement("img");
+    img.src = state.image;
+    img.alt = "page";
+    img.onload = function () {
+      if (disposed) return;
+      renderRects();
+      sendHeight();
+      runPendingScroll();
+    };
+    stage.appendChild(img);
+    renderRects();
+  }
+
+  // ---------------------------------------------------------------- 交互
+  var drag = null;
+
+  function ptFromEvent(ev) {
+    var box = stage.getBoundingClientRect();
+    var x = (ev.clientX - box.left) / box.width * state.widthPt;
+    var y = (ev.clientY - box.top) / box.height * state.heightPt;
+    return [clamp(x, 0, state.widthPt), clamp(y, 0, state.heightPt)];
+  }
+
+  function pushHistory() {
+    state.history.push(snapshot());
+    if (state.history.length > 40) state.history.shift();
+  }
+
+  stage.addEventListener("pointerdown", function (ev) {
+    if (!state.image) return;
+    var target = ev.target;
+    var handle = target.dataset ? target.dataset.handle : null;
+    var rectEl = target.closest ? target.closest(".rect") : null;
+
+    // 只读档（readonly）：点框只回传 owner 用于跨栏定位，绝不改动框体，
+    // 也不递增 seq（否则调用方会误以为用户编辑过，触发一次坐标写回）。
+    if (state.readonly) {
+      if (rectEl) {
+        state.active = parseInt(rectEl.dataset.index, 10);
+        state.selectedOwner = state.owners[state.active];
+        if (state.selectedOwner === undefined) state.selectedOwner = null;
+        renderRects();
+        emitSelection();
+        ev.preventDefault();
+      }
+      return;
+    }
+
+    if (handle && rectEl) {
+      pushHistory();
+      state.active = parseInt(rectEl.dataset.index, 10);
+      drag = {
+        mode: "resize",
+        handle: handle,
+        index: state.active,
+        origin: state.rects[state.active].slice(),
+        start: ptFromEvent(ev)
+      };
+      renderRects();
+      ev.preventDefault();
+      return;
+    }
+
+    if (rectEl) {
+      pushHistory();
+      state.active = parseInt(rectEl.dataset.index, 10);
+      drag = {
+        mode: "move",
+        index: state.active,
+        origin: state.rects[state.active].slice(),
+        start: ptFromEvent(ev)
+      };
+      renderRects();
+      ev.preventDefault();
+      return;
+    }
+
+    // V1.2 §5.1：空白处起新框时**不自动归属任何题目**，owner 一律 null。
+    // 题号必须由用户在「待指定归属」面板明确指定（选已有题目或手输新题号），
+    // 绝不按框选顺序 / 页序 / 当前聚焦题自动编号、绝不自动新建题目对象。
+    pushHistory();
+    var p = ptFromEvent(ev);
+    state.active = state.rects.length;
+    state.rects.push([p[0], p[1], p[0], p[1]]);
+    state.types.push(state.mode);
+    state.owners.push(null);
+    state.labels.push("新框 · 待指定题号");
+    drag = { mode: "create", index: state.active, start: p };
+    renderRects();
+    ev.preventDefault();
+  });
+
+  stage.addEventListener("pointermove", function (ev) {
+    if (!drag) return;
+    var p = ptFromEvent(ev);
+    var r;
+
+    if (drag.mode === "create") {
+      r = [drag.start[0], drag.start[1], p[0], p[1]];
+      state.rects[drag.index] = normalize(r);
+    } else if (drag.mode === "move") {
+      var dx = p[0] - drag.start[0];
+      var dy = p[1] - drag.start[1];
+      var o = drag.origin;
+      var w = o[2] - o[0], h = o[3] - o[1];
+      var nx0 = clamp(o[0] + dx, 0, state.widthPt - w);
+      var ny0 = clamp(o[1] + dy, 0, state.heightPt - h);
+      state.rects[drag.index] = [nx0, ny0, nx0 + w, ny0 + h];
+    } else if (drag.mode === "resize") {
+      var cur = drag.origin.slice();
+      var hd = drag.handle;
+      if (hd.indexOf("n") >= 0) cur[1] = p[1];
+      if (hd.indexOf("s") >= 0) cur[3] = p[1];
+      if (hd.indexOf("w") >= 0) cur[0] = p[0];
+      if (hd.indexOf("e") >= 0) cur[2] = p[0];
+      state.rects[drag.index] = normalize(cur);
+    }
+    renderRects();
+    ev.preventDefault();
+  });
+
+  function rectMoved(a, b) {
+    if (!a || !b || a.length < 4 || b.length < 4) return true;
+    for (var i = 0; i < 4; i++) {
+      if (Math.abs(a[i] - b[i]) > 0.05) return true;
+    }
+    return false;
+  }
+
+  function endDrag() {
+    if (!drag) return;
+    var mode = drag.mode;
+    var idx = drag.index;
+    var origin = drag.origin;
+    drag = null;
+    if (mode === "create") {
+      var r = state.rects[idx];
+      if (!r || (r[2] - r[0]) < state.minSize || (r[3] - r[1]) < state.minSize) {
+        if (state.history.length) state.history.pop();
+        state.rects.splice(idx, 1);
+        state.types.splice(idx, 1);
+        state.owners.splice(idx, 1);
+        state.labels.splice(idx, 1);
+        state.active = -1;
+        renderRects();
+        return;
+      }
+      scheduleEmit();
+      return;
+    }
+    var current = state.rects[idx];
+    if (!rectMoved(origin, current)) {
+      // 纯单击框体（未拖动）：撤销预压入的历史快照，只更新选中归属用于跨栏定位，不递增 seq
+      if (state.history.length) state.history.pop();
+      var owner = state.owners[idx];
+      var nextSel = (owner === undefined || owner === null) ? null : owner;
+      if (nextSel !== null && nextSel !== state.selectedOwner) {
+        state.selectedOwner = nextSel;
+        if (emitTimer === null) {
+          emitSelection();
+        }
+      }
+      syncButtons();
+      return;
+    }
+    scheduleEmit();
+  }
+
+  stage.addEventListener("pointerup", endDrag);
+  stage.addEventListener("pointercancel", endDrag);
+  window.addEventListener("pointerup", endDrag);
+
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Delete" || ev.key === "Backspace") {
+      if (state.active >= 0) { removeActive(); ev.preventDefault(); }
+    } else if (ev.key === "Escape") {
+      state.active = -1; renderRects();
+    }
+  });
+
+  function removeActive() {
+    if (state.active < 0) return;
+    pushHistory();
+    state.rects.splice(state.active, 1);
+    state.types.splice(state.active, 1);
+    state.owners.splice(state.active, 1);
+    state.labels.splice(state.active, 1);
+    state.active = -1;
+    renderRects();
+    emit();
+  }
+
+  btnDel.addEventListener("click", removeActive);
+  btnClear.addEventListener("click", function () {
+    if (!state.rects.length) return;
+    pushHistory();
+    state.rects = [];
+    state.types = [];
+    state.owners = [];
+    state.labels = [];
+    state.active = -1;
+    renderRects();
+    emit();
+  });
+  btnUndo.addEventListener("click", function () {
+    if (!state.history.length) return;
+    var prev = state.history.pop();
+    state.rects = prev.rects;
+    state.types = prev.types;
+    state.owners = prev.owners || [];
+    state.labels = prev.labels || [];
+    state.active = -1;
+    renderRects();
+    emit();
+  });
+
+  function setMode(mode) {
+    state.mode = mode === "a" ? "a" : "q";
+    // 切换模式时把当前选中的框改成目标类型，方便框错之后直接纠正
+    if (state.active >= 0 && state.rects[state.active]) {
+      pushHistory();
+      state.types[state.active] = state.mode;
+      renderRects();
+      emit();
+      return;
+    }
+    renderRects();
+  }
+
+  btnModeQ.addEventListener("click", function () { setMode("q"); });
+  btnModeA.addEventListener("click", function () { setMode("a"); });
+
+  window.addEventListener("resize", function () {
+    renderRects();
+    sendHeight();
+  });
+
+  // ---------------------------------------------------------------- 接收参数
+  function syncTypes(raw) {
+    var types = [];
+    if (Array.isArray(raw)) {
+      for (var i = 0; i < state.rects.length; i++) {
+        types.push(raw[i] === "a" ? "a" : "q");
+      }
+    } else {
+      for (var j = 0; j < state.rects.length; j++) types.push("q");
+    }
+    state.types = types;
+  }
+
+  // owners：每个框归属的候选计划下标（§8.3 内部 ID，不依赖显示题号）。
+  // labels：框标签「题目 N / 答案 N」。二者与 rects 等长、按下标一一对应。
+  function syncOwners(raw) {
+    var out = [];
+    for (var i = 0; i < state.rects.length; i++) {
+      var v = Array.isArray(raw) ? raw[i] : null;
+      out.push(v === null || v === undefined ? null : Number(v));
+    }
+    state.owners = out;
+  }
+
+  function syncLabels(raw) {
+    var out = [];
+    for (var i = 0; i < state.rects.length; i++) {
+      out.push(Array.isArray(raw) && raw[i] ? String(raw[i]) : "");
+    }
+    state.labels = out;
+  }
+
+  window.addEventListener("message", function (ev) {
+    if (ev.source !== window.parent) return;
+    var data = ev.data;
+    if (!data || data.type !== "streamlit:render") return;
+
+    var args = data.args || {};
+    var imageChanged = args.image !== state.image;
+    var pageChanged =
+      args.width_pt !== state.widthPt || args.height_pt !== state.heightPt;
+    var newReadonly = !!args.readonly;
+    var newHighlight = (args.highlight_owner === null ||
+      args.highlight_owner === undefined)
+      ? null : Number(args.highlight_owner);
+    var newScrollToken = args.scroll_token ? String(args.scroll_token) : "";
+    var newScrollOwner = (args.scroll_owner === null || args.scroll_owner === undefined)
+      ? null : Number(args.scroll_owner);
+    var scrollRequested = newScrollToken !== "" && newScrollToken !== state.scrollToken;
+    if (scrollRequested) {
+      state.scrollToken = newScrollToken;
+      state.scrollOwner = newScrollOwner;
+      state.pendingScroll = true;
+    }
+    var chromeChanged = newReadonly !== state.readonly ||
+      newHighlight !== state.highlightOwner;
+
+    state.widthPt = Number(args.width_pt) || 595;
+    state.heightPt = Number(args.height_pt) || 842;
+    state.minSize = Number(args.min_size) || 4;
+    state.readonly = newReadonly;
+    state.highlightOwner = newHighlight;
+
+    if (imageChanged || pageChanged) {
+      state.image = args.image || "";
+      state.rects = Array.isArray(args.rects)
+        ? args.rects.map(function (r) { return normalize(r); })
+        : [];
+      syncTypes(args.rect_types);
+      syncOwners(args.owners);
+      syncLabels(args.labels);
+      state.selectedOwner = null;
+      state.active = -1;
+      state.history = [];
+      buildStage();
+    } else if (Array.isArray(args.rects)) {
+      // 页面切换时 Streamlit 会回传当前值，避免覆盖用户正在编辑或防抖待发的内容
+      var same = JSON.stringify(args.rects) === JSON.stringify(state.rects);
+      if (!same && !drag && emitTimer === null) {
+        state.rects = args.rects.map(function (r) { return normalize(r); });
+        syncTypes(args.rect_types);
+        syncOwners(args.owners);
+        syncLabels(args.labels);
+        renderRects();
+      } else if (chromeChanged) {
+        // 只读模式切换 / 另一侧同号框变化：只重画框层，不动坐标
+        renderRects();
+      }
+      if (scrollRequested) {
+        runPendingScroll();
+      }
+    } else if (chromeChanged) {
+      renderRects();
+      if (scrollRequested) {
+        runPendingScroll();
+      }
+    } else if (scrollRequested) {
+      runPendingScroll();
+    }
+    sendHeight();
+  });
+
+  post("streamlit:componentReady", { apiVersion: 1 });
+  buildStage();
+  sendHeight();
+})();
+</script>
+</body>
+</html>

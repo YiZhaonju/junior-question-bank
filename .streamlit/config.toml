@@ -1,0 +1,28 @@
+# Streamlit 运行配置（项目级，优先级高于用户级）
+#
+# 关键说明：
+#   1. server.showEmailPrompt = false 才是关闭「首次运行要邮箱」的开关。
+#      仅设置 browser.gatherUsageStats = false 只关闭统计上报，提示仍会出现。
+#   2. 不设 headless = true，因为那会连带禁止自动打开浏览器。
+#   3. 本文件随项目分发，用户拿到后无需再手动输入邮箱。
+
+[browser]
+gatherUsageStats = false
+
+[server]
+port = 8501
+# 监听所有网卡，局域网内其他电脑才能访问。
+# 只写 localhost 的话，别的电脑连不上（这是最常见的「打不开」原因）。
+address = "0.0.0.0"
+headless = false
+showEmailPrompt = false
+fileWatcherType = "auto"
+maxUploadSize = 500
+runOnSave = false
+
+[client]
+showErrorDetails = true
+toolbarMode = "minimal"
+
+[theme]
+base = "light"

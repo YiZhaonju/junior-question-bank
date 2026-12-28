@@ -1,0 +1,34 @@
+# 运行数据与隐私资料（绝不提交：含题库数据库、试卷PDF/截图、学生档案与备份）
+data/
+logs/
+tmp/
+config.json
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.zip
+*.pdf
+
+# 虚拟环境与缓存
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.pytest_tmp/
+
+# 本机个人辅助脚本与杂项
+*.cmd
+=
+
+# 系统垃圾
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# 临时文件
+*.tmp
+~$*
